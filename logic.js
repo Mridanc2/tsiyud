@@ -280,6 +280,125 @@
     return ['שלום ' + who + ', נשאר להשלים למחסן:'].concat(rows).join('\n');
   }
 
+  /* ---------- reading an equipment list written by people ---------- */
+
+  function docId(text) {
+    var t = str(text);
+    var m = /docs\.google\.com\/document\/(?:u\/\d+\/)?d\/([\w-]{20,})/.exec(t) ||
+      /(?:drive|docs)\.google\.com\/[^\s]*[?&]id=([\w-]{20,})/.exec(t);
+    return m ? m[1] : null;
+  }
+
+  var UNIT_WORDS = ['גליל', 'גלילים', 'חבילה', 'חבילות', 'ארגז', 'ארגזים', 'יחידה', 'יחידות', 'בקבוק', 'בקבוקים'];
+  var NUM = '(\\d+(?:[.,]\\d+)?)';
+
+  function parseLine(line) {
+    var raw = str(line);
+    var note = '';
+    var t = raw.replace(/\(([^)]*)\)/g, function (m, inner) {
+      if (str(inner)) note = (note ? note + '; ' : '') + str(inner);
+      return ' ';
+    }).replace(/^[\s•*·\-–—]+/, '').replace(/\s+/g, ' ').trim();
+    if (!t || !/[^\s,.;:\-–—*]/.test(t)) return [];
+
+    function row(name, qty, hasQty, extra) {
+      var n = [note, str(extra)].filter(Boolean).join('; ');
+      return { raw: raw, name: str(name), qty: hasQty ? parseQty(qty) || 1 : 1, hasQty: !!hasQty, note: n, whole: t };
+    }
+
+    /* "לייקרה חומה, כחולה, אדומה" is three items that share their first word */
+    var parts = t.split(/\s*,\s*/).filter(Boolean);
+    if (parts.length > 1 && !/\d/.test(t)) {
+      var first = parts[0].split(' ');
+      var shortTail = parts.slice(1).every(function (p) { return p.split(' ').length <= 2; });
+      if (first.length >= 2 && shortTail) {
+        return parts.map(function (p, i) { return row(i === 0 ? p : first[0] + ' ' + p, 1, false, ''); });
+      }
+    }
+
+    var m = /^(.*?)\s*[-–—]\s+(.*)$/.exec(t);
+    if (m && str(m[1])) {
+      var rest = str(m[2]);
+      var q = new RegExp('^' + NUM + '(?:\\s+(.*))?$').exec(rest);
+      if (q) return [row(m[1], q[1], true, q[2])];
+      if (UNIT_WORDS.indexOf(rest) >= 0) return [row(m[1], 1, true, rest)];
+      return [row(m[1], 1, false, rest)];
+    }
+
+    m = new RegExp('^' + NUM + '\\s+(\\D.*)$').exec(t);
+    if (m) return [row(m[2], m[1], true, '')];
+
+    m = new RegExp('^(.*?\\D)\\s+' + NUM + '(?:\\s+(\\D*))?$').exec(t);
+    if (m) return [row(m[1], m[2], true, m[3])];
+
+    var words = t.split(' ');
+    if (words.length > 1 && UNIT_WORDS.indexOf(words[words.length - 1]) >= 0) {
+      return [row(words.slice(0, -1).join(' '), 1, true, words[words.length - 1])];
+    }
+    return [row(t, 1, false, '')];
+  }
+
+  function parseList(text) {
+    var out = [];
+    String(text == null ? '' : text).split(/\r?\n/).forEach(function (line) {
+      parseLine(line).forEach(function (r) { out.push(r); });
+    });
+    return out;
+  }
+
+  /* Words are compared without plural endings, quote marks and final-letter forms,
+     so "חבלי סיזל" finds "חבל סיזל" and "קאטר" finds "קאטרים". */
+  var FINALS = { 'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ' };
+
+  function stem(word) {
+    var w = word.replace(/[ךםןףץ]/g, function (c) { return FINALS[c]; });
+    if (w.length > 3 && (/ימ$/.test(w) || /ות$/.test(w))) return w.slice(0, -2);
+    if (w.length > 3 && /י$/.test(w)) return w.slice(0, -1);
+    return w;
+  }
+
+  function tokens(name) {
+    return String(name).toLowerCase()
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/["'`׳״’‘“”]/g, '')
+      .replace(/[^0-9a-zא-ת.]+/g, ' ')
+      .split(' ').filter(Boolean).map(stem);
+  }
+
+  function matchItem(state, name) {
+    var want = tokens(name);
+    if (!want.length) return null;
+    var key = want.join(' ');
+    var best = null;
+    var bestLen = 0;
+    var tie = false;
+    for (var i = 0; i < state.items.length; i++) {
+      var it = state.items[i];
+      var have = tokens(it.name);
+      if (!have.length) continue;
+      if (have.join(' ') === key) return it;
+      var inside = have.every(function (tk) { return want.indexOf(tk) >= 0; });
+      if (!inside) continue;
+      if (have.length > bestLen) { best = it; bestLen = have.length; tie = false; }
+      else if (have.length === bestLen) tie = true;
+    }
+    return tie ? null : best;
+  }
+
+  function readList(state, text) {
+    return parseList(text).map(function (r) {
+      var it = matchItem(state, r.name);
+      var qty = r.qty;
+      var hasQty = r.hasQty;
+      if (!it && r.hasQty) {
+        /* "חבל 4" is an item, not four of "חבל" */
+        var whole = matchItem(state, r.whole);
+        if (whole) { it = whole; qty = 1; hasQty = false; }
+      }
+      return { raw: r.raw, name: r.name, qty: qty, hasQty: hasQty, note: r.note, itemId: it ? it.id : null };
+    });
+  }
+
   /* ---------- save, load, backup ---------- */
 
   function isObj(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
@@ -365,6 +484,7 @@
     payDebt: payDebt, openDebtsByGroup: openDebtsByGroup, closedDebts: closedDebts, openDebtCount: openDebtCount,
     openOutings: openOutings, closedOutings: closedOutings, knownGroups: knownGroups,
     outingText: outingText, debtText: debtText,
+    docId: docId, parseList: parseList, matchItem: matchItem, readList: readList,
     load: load, save: save, exportData: exportData, importData: importData
   };
 })(globalThis);

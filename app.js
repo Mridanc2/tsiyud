@@ -285,12 +285,12 @@
     var el = $('sheet');
     if (!sheet) return;
     el.hidden = false;
-    if (sheet.type === 'take') el.innerHTML = sheetTake();
+    if (sheet.type === 'take') el.innerHTML = sheet.imp ? sheetImport() : sheetTake();
     else if (sheet.type === 'ret') el.innerHTML = sheet.confirm ? sheetRetConfirm() : sheetRet();
     else if (sheet.type === 'item') el.innerHTML = sheetItem();
     else if (sheet.type === 'settings') el.innerHTML = sheetSettings();
     else if (sheet.type === 'text') el.innerHTML = head('להעתקה') + '<div class="sheet-body"><label class="field"><span>סמן והעתק</span><textarea readonly>' + esc(sheet.text) + '</textarea></label></div>';
-    if (sheet.type === 'take') renderTakeList();
+    if (sheet.type === 'take' && !sheet.imp) renderTakeList();
   }
 
   /* take */
@@ -304,11 +304,146 @@
       }).join('') + '</div>' : '') +
       '<label class="field"><span>לאיזו פעולה (לא חובה)</span><input type="text" id="t-title" value="' + esc(sheet.title) + '" autocomplete="off"></label>' +
       '<label class="field"><span>תאריך</span><input type="date" id="t-date" value="' + esc(sheet.date) + '"></label>' +
+      '<div class="card"><div class="name">יש קישור לרשימת הציוד של הפעולה?</div>' +
+      '<label class="field"><span>הדבק כאן קישור למסמך גוגל, או את הרשימה עצמה</span>' +
+      '<textarea id="t-src" class="src" rows="2" dir="auto" autocomplete="off"></textarea></label>' +
+      '<div id="imp-msg"></div>' +
+      '<button class="btn primary" id="imp-go" data-act="imp-go">מלא ציוד מהרשימה</button></div>' +
       '<div id="t-err"></div>' +
       '<input class="search" id="t-q" type="search" placeholder="חיפוש פריט" data-input="t-q">' +
       '<div class="chips"><button class="chip" id="t-only" data-act="take-only"></button></div>' +
       '<div id="t-list"></div></div>' +
       '<div class="sheet-foot"><button class="btn primary" id="t-save" data-act="save-take"></button></div>';
+  }
+
+  function keepTakeFields() {
+    if (!$('t-who')) return;
+    sheet.who = $('t-who').value;
+    sheet.title = $('t-title').value;
+    sheet.date = $('t-date').value;
+  }
+
+  function impMsg(kind, text) {
+    if ($('imp-msg')) $('imp-msg').innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + '</div>' : '';
+  }
+
+  /* A Google Doc shared as "anyone with the link" can be read straight from the phone.
+     Only its text comes back; the document's title is not part of it. */
+  function fetchDoc(id) {
+    return fetch('https://docs.google.com/document/d/' + encodeURIComponent(id) + '/export?format=txt').then(function (r) {
+      if (!r.ok) throw new Error('closed');
+      return r.text();
+    }).then(function (text) {
+      if (/^s*<(!doctype|html)/i.test(text)) throw new Error('closed');
+      return { text: text, title: '' };
+    });
+  }
+
+  function startImport() {
+    var src = $('t-src').value.trim();
+    if (!src) { impMsg('err', 'צריך להדביק קישור או רשימה'); return; }
+    keepTakeFields();
+    var id = L.docId(src);
+    if (!id) {
+      if (/^https?:\/\/\S+$/.test(src)) { impMsg('err', 'זה לא קישור למסמך גוגל. אפשר להדביק את הרשימה עצמה.'); return; }
+      showImport(src, '');
+      return;
+    }
+    var mine = sheet;
+    $('imp-go').disabled = true;
+    impMsg('warn', 'קורא את המסמך…');
+    fetchDoc(id).then(function (doc) {
+      if (sheet !== mine) return;
+      showImport(doc.text, doc.title);
+    }, function () {
+      if (sheet !== mine) return;
+      if ($('imp-go')) $('imp-go').disabled = false;
+      impMsg('err', 'לא הצלחתי לקרוא את המסמך. או שאין קליטה, או שהוא לא משותף ל"כל מי שיש לו את הקישור". אפשר להעתיק את הרשימה מהמסמך ולהדביק אותה כאן.');
+    });
+  }
+
+  function showImport(text, title) {
+    var rows = L.readList(S, text).map(function (r) {
+      return { raw: r.raw, name: r.name, qty: r.qty, hasQty: r.hasQty, note: r.note, itemId: r.itemId, add: true };
+    });
+    if (!rows.length) {
+      if ($('imp-go')) $('imp-go').disabled = false;
+      impMsg('err', 'לא מצאתי שורות ציוד ברשימה');
+      return;
+    }
+    sheet.imp = { rows: rows, title: title };
+    renderSheet();
+  }
+
+  function impRow(r, i) {
+    var it = r.itemId ? item(r.itemId) : null;
+    var sub = '';
+    if (it && it.name !== r.raw) sub = 'במסמך: ' + esc(r.raw);
+    else if (!it && r.raw !== r.name) sub = 'במסמך: ' + esc(r.raw);
+    if (!r.hasQty) sub += (sub ? ' · ' : '') + '<span class="tag amber">בלי כמות במסמך</span>';
+    if (it && it.counted) sub += (sub ? ' · ' : '') + 'זמין: ' + esc(L.available(S, it.id));
+    return '<div class="row' + (it ? ' picked' : '') + '">' +
+      (it ? '' : '<input type="checkbox" class="pick" data-change="imp-add" data-id="' + i + '"' + (r.add ? ' checked' : '') + ' aria-label="להוסיף">') +
+      '<div class="info"><div class="name" dir="auto">' + esc(it ? it.name : r.name) + '</div>' +
+      (sub ? '<div class="sub" dir="auto">' + sub + '</div>' : '') + '</div>' +
+      stepper('imp', i, r.qty) + '</div>';
+  }
+
+  function sheetImport() {
+    var rows = sheet.imp.rows;
+    var known = '';
+    var fresh = '';
+    var nKnown = 0;
+    var nFresh = 0;
+    rows.forEach(function (r, i) {
+      if (r.itemId) { known += impRow(r, i); nKnown += 1; } else { fresh += impRow(r, i); nFresh += 1; }
+    });
+    return head('הרשימה מהמסמך') + '<div class="sheet-body">' +
+      (sheet.imp.title ? '<div class="who" dir="auto">' + esc(sheet.imp.title) + '</div>' : '') +
+      '<p class="meta">בדוק את הכמויות ותקן מה שצריך. כמות 0 לא תיכנס ללקיחה.</p>' +
+      (nKnown ? '<h2>זוהו מהמלאי (' + nKnown + ')</h2>' + known : '') +
+      (nFresh ? '<h2>לא נמצאו במלאי (' + nFresh + ')</h2>' +
+        '<p class="meta">מה שמסומן יתווסף למלאי כפריט חדש תחת "שונות" וייכנס ללקיחה.</p>' +
+        '<div class="chips"><button class="chip" data-act="imp-all">סמן הכול</button><button class="chip" data-act="imp-none">בטל הכול</button></div>' + fresh : '') +
+      '</div><div class="sheet-foot"><button class="btn" data-act="imp-cancel">חזרה</button>' +
+      '<button class="btn primary" data-act="imp-apply">הכנס ללקיחה</button></div>';
+  }
+
+  function applyImport() {
+    var n = 0;
+    sheet.imp.rows.forEach(function (r) {
+      if (!(r.qty > 0)) return;
+      var id = r.itemId;
+      if (!id) {
+        if (!r.add) return;
+        var made = L.addItem(S, { name: r.name, cat: 'שונות', unit: L.UNITS[0], note: r.note });
+        if (!made) made = S.items.filter(function (x) { return x.cat === 'שונות' && x.name === r.name.trim(); })[0];
+        if (!made) return;
+        id = made.id;
+      }
+      sheet.qty[id] = r2((sheet.qty[id] || 0) + r.qty);
+      n += 1;
+    });
+    if (sheet.imp.title && !sheet.title.trim()) sheet.title = sheet.imp.title;
+    sheet.imp = null;
+    sheet.only = true;
+    sheet.q = '';
+    saveFailed = !L.save(storage, S);
+    renderSheet();
+    toast(n ? 'נכנסו ' + nItems(n) + ' ללקיחה' : 'לא נכנס אף פריט');
+  }
+
+  function impStep(el, delta) {
+    var r = sheet.imp.rows[Number(el.getAttribute('data-id'))];
+    if (!r) return;
+    r.qty = Math.max(0, r2(r.qty + delta));
+    el.parentNode.querySelector('input').value = r.qty;
+  }
+
+  function impCheckAll(on) {
+    sheet.imp.rows.forEach(function (r) { r.add = on; });
+    var boxes = document.querySelectorAll('#sheet .pick');
+    for (var i = 0; i < boxes.length; i++) boxes[i].checked = on;
   }
 
   function takeCount() {
@@ -532,6 +667,13 @@
     'take-only': function () { sheet.only = !sheet.only; renderTakeList(); },
     'take-inc': function (el) { var id = el.getAttribute('data-id'); takeSet(id, (sheet.qty[id] || 0) + 1); },
     'take-dec': function (el) { var id = el.getAttribute('data-id'); takeSet(id, Math.max(0, (sheet.qty[id] || 0) - 1)); },
+    'imp-go': startImport,
+    'imp-inc': function (el) { impStep(el, 1); },
+    'imp-dec': function (el) { impStep(el, -1); },
+    'imp-all': function () { impCheckAll(true); },
+    'imp-none': function () { impCheckAll(false); },
+    'imp-cancel': function () { sheet.imp = null; renderSheet(); },
+    'imp-apply': applyImport,
     'save-take': function () { saveTake(false); },
     'save-take-force': function () { saveTake(true); },
     'share-outing': function (el) { var o = outing(el.getAttribute('data-id')); if (o) share(L.outingText(o)); },
@@ -641,6 +783,11 @@
       if (!it) return;
       if (isNumberText(el.value)) { L.setShelf(S, id, el.value); saveFailed = !L.save(storage, S); }
       el.value = it.counted ? shelf(it) : '';
+    } else if ((kind === 'imp-set' || kind === 'imp-add') && sheet && sheet.imp) {
+      var ir = sheet.imp.rows[Number(id)];
+      if (!ir) return;
+      if (kind === 'imp-add') ir.add = el.checked;
+      else { if (isNumberText(el.value)) ir.qty = L.parseQty(el.value); el.value = ir.qty; }
     } else if (kind === 'take-set' && sheet && sheet.type === 'take') {
       sheet.qty[id] = isNumberText(el.value) ? L.parseQty(el.value) : (sheet.qty[id] || 0);
       el.value = sheet.qty[id];
