@@ -292,6 +292,66 @@
   var UNIT_WORDS = ['גליל', 'גלילים', 'חבילה', 'חבילות', 'ארגז', 'ארגזים', 'יחידה', 'יחידות', 'בקבוק', 'בקבוקים'];
   var NUM = '(\\d+(?:[.,]\\d+)?)';
 
+  var NUM_WORDS = {
+    'אחד': 1, 'אחת': 1, 'שתי': 2, 'שני': 2, 'שתיים': 2, 'שניים': 2, 'שלוש': 3, 'שלושה': 3, 'ארבע': 4, 'ארבעה': 4,
+    'חמש': 5, 'חמישה': 5, 'שש': 6, 'שישה': 6, 'שבע': 7, 'שבעה': 7, 'שמונה': 8, 'תשע': 9, 'תשעה': 9, 'עשר': 10, 'עשרה': 10,
+    'חצי': 0.5
+  };
+  var MATERIALS = ['גואש', 'לייקרה', 'אלבד'];
+  var COLOURS = ['אדום', 'אדומה', 'לבן', 'לבנה', 'חום', 'חומה', 'סגול', 'סגולה', 'כחול', 'כחולה', 'ירוק', 'ירוקה',
+    'צהוב', 'צהובה', 'שחור', 'שחורה', 'כתום', 'כתומה', 'ורוד', 'ורודה', 'זהב', 'תכלת', 'אפור', 'אפורה'];
+  var SHADES = ['כהה', 'בהיר', 'בהירה'];
+
+  function colourWord(w) {
+    if (COLOURS.indexOf(w) >= 0 || SHADES.indexOf(w) >= 0) return w;
+    if (w.charAt(0) === 'ו' && (COLOURS.indexOf(w.slice(1)) >= 0 || SHADES.indexOf(w.slice(1)) >= 0)) return w.slice(1);
+    return null;
+  }
+
+  /* "כחול כהה ולבן" -> ["כחול כהה", "לבן"]; null when a word is not a colour */
+  function colourGroups(words) {
+    var groups = [];
+    for (var i = 0; i < words.length; i++) {
+      var c = colourWord(words[i]);
+      if (!c) return null;
+      if (SHADES.indexOf(c) >= 0) {
+        if (!groups.length) return null;
+        groups[groups.length - 1] += ' ' + c;
+      } else {
+        groups.push(c);
+      }
+    }
+    return groups.length ? groups : null;
+  }
+
+  /* One item with an optional quantity: "בזנטים 130", "5 קאפות", "חבלי 4 - 4 ארגזים", "ססאל גליל" */
+  function parsePart(t) {
+    function row(name, qty, hasQty, extra, lead) {
+      return { raw: t, name: str(name), qty: hasQty ? parseQty(qty) || 1 : 1, hasQty: !!hasQty, note: str(extra), whole: t, lead: !!lead };
+    }
+    var m = /^(.*?)\s*[-–—]\s+(.*)$/.exec(t);
+    if (m && str(m[1])) {
+      var rest = str(m[2]);
+      var q = new RegExp('^' + NUM + '(?:\\s+(.*))?$').exec(rest);
+      if (q) return row(m[1], q[1], true, q[2]);
+      if (UNIT_WORDS.indexOf(rest) >= 0) return row(m[1], 1, true, rest);
+      return row(m[1], 1, false, rest);
+    }
+    m = new RegExp('^' + NUM + '\\s+(\\D.*)$').exec(t);
+    if (m) return row(m[2], m[1], true, '', true);
+
+    m = new RegExp('^(.*?\\D)\\s+' + NUM + '(?:\\s+(\\D*))?$').exec(t);
+    if (m) return row(m[1], m[2], true, m[3]);
+
+    var words = t.split(' ');
+    if (words.length > 1 && UNIT_WORDS.indexOf(words[words.length - 1]) >= 0) {
+      return row(words.slice(0, -1).join(' '), 1, true, words[words.length - 1]);
+    }
+    return row(t, 1, false, '');
+  }
+
+  /* A line may hold several items: commas and plus signs separate them, a material may be followed
+     by several colours ("גואש כחול שחור ורוד"), and a number before "+" counts for both sides. */
   function parseLine(line) {
     var raw = str(line);
     var note = '';
@@ -299,43 +359,40 @@
       if (str(inner)) note = (note ? note + '; ' : '') + str(inner);
       return ' ';
     }).replace(/^[\s•*·\-–—]+/, '').replace(/\s+/g, ' ').trim();
-    if (!t || !/[^\s,.;:\-–—*]/.test(t)) return [];
+    if (!t || !/[^\s,.;:+\-–—*]/.test(t)) return [];
+    t = t.replace(/אל בד/g, 'אלבד').replace(/(\d),(\d)/g, '$1.$2').split(' ').map(function (w) {
+      return Object.prototype.hasOwnProperty.call(NUM_WORDS, w) ? String(NUM_WORDS[w]) : w;
+    }).join(' ');
 
-    function row(name, qty, hasQty, extra) {
-      var n = [note, str(extra)].filter(Boolean).join('; ');
-      return { raw: raw, name: str(name), qty: hasQty ? parseQty(qty) || 1 : 1, hasQty: !!hasQty, note: n, whole: t };
-    }
-
-    /* "לייקרה חומה, כחולה, אדומה" is three items that share their first word */
-    var parts = t.split(/\s*,\s*/).filter(Boolean);
-    if (parts.length > 1 && !/\d/.test(t)) {
-      var first = parts[0].split(' ');
-      var shortTail = parts.slice(1).every(function (p) { return p.split(' ').length <= 2; });
-      if (first.length >= 2 && shortTail) {
-        return parts.map(function (p, i) { return row(i === 0 ? p : first[0] + ' ' + p, 1, false, ''); });
-      }
-    }
-
-    var m = /^(.*?)\s*[-–—]\s+(.*)$/.exec(t);
-    if (m && str(m[1])) {
-      var rest = str(m[2]);
-      var q = new RegExp('^' + NUM + '(?:\\s+(.*))?$').exec(rest);
-      if (q) return [row(m[1], q[1], true, q[2])];
-      if (UNIT_WORDS.indexOf(rest) >= 0) return [row(m[1], 1, true, rest)];
-      return [row(m[1], 1, false, rest)];
-    }
-
-    m = new RegExp('^' + NUM + '\\s+(\\D.*)$').exec(t);
-    if (m) return [row(m[2], m[1], true, '')];
-
-    m = new RegExp('^(.*?\\D)\\s+' + NUM + '(?:\\s+(\\D*))?$').exec(t);
-    if (m) return [row(m[1], m[2], true, m[3])];
-
-    var words = t.split(' ');
-    if (words.length > 1 && UNIT_WORDS.indexOf(words[words.length - 1]) >= 0) {
-      return [row(words.slice(0, -1).join(' '), 1, true, words[words.length - 1])];
-    }
-    return [row(t, 1, false, '')];
+    var out = [];
+    var material = null;
+    t.split(/\s*,\s*/).filter(Boolean).forEach(function (chunk) {
+      var lead = null;
+      chunk.split(/\s*\+\s*/).filter(Boolean).forEach(function (part, i) {
+        var words = part.split(' ');
+        var colours = null;
+        if (MATERIALS.indexOf(words[0]) >= 0) {
+          material = words[0];
+          colours = words.length > 1 ? colourGroups(words.slice(1)) : null;
+        } else if (material) {
+          colours = colourGroups(words);
+          if (!colours) material = null;
+        }
+        if (colours) {
+          colours.forEach(function (c) {
+            out.push({ raw: part, name: material + ' ' + c, qty: 1, hasQty: false, note: '', whole: material + ' ' + c });
+          });
+          return;
+        }
+        var r = parsePart(part);
+        if (i === 0 && r.hasQty && r.lead) lead = r.qty;
+        else if (i > 0 && !r.hasQty && lead != null) { r.qty = lead; r.hasQty = true; }
+        out.push(r);
+      });
+    });
+    out.forEach(function (r) { r.note = [note, r.note].filter(Boolean).join('; '); });
+    if (out.length === 1) out[0].raw = raw;
+    return out;
   }
 
   function parseList(text) {
@@ -353,7 +410,7 @@
   function stem(word) {
     var w = word.replace(/[ךםןףץ]/g, function (c) { return FINALS[c]; });
     if (w.length > 3 && (/ימ$/.test(w) || /ות$/.test(w))) return w.slice(0, -2);
-    if (w.length > 3 && /י$/.test(w)) return w.slice(0, -1);
+    if (w.length > 3 && /[יה]$/.test(w)) return w.slice(0, -1);
     return w;
   }
 
@@ -365,6 +422,29 @@
       .split(' ').filter(Boolean).map(stem);
   }
 
+  /* What is written in brackets in a catalogue name is another name for it: "חבל 8 (יתר)" answers to "יתרים". */
+  function aliases(name) {
+    var out = [];
+    String(name).replace(/\(([^)]*)\)/g, function (m, inner) { out.push(tokens(inner).join(' ')); return ''; });
+    return out.filter(Boolean);
+  }
+
+  function oneLetterApart(a, b) {
+    if (Math.abs(a.length - b.length) > 1) return false;
+    var i = 0;
+    var j = 0;
+    var diff = 0;
+    while (i < a.length && j < b.length) {
+      if (a.charAt(i) === b.charAt(j)) { i += 1; j += 1; continue; }
+      diff += 1;
+      if (diff > 1) return false;
+      if (a.length > b.length) i += 1;
+      else if (b.length > a.length) j += 1;
+      else { i += 1; j += 1; }
+    }
+    return true;
+  }
+
   function matchItem(state, name) {
     var want = tokens(name);
     if (!want.length) return null;
@@ -372,17 +452,70 @@
     var best = null;
     var bestLen = 0;
     var tie = false;
+    var near = [];
     for (var i = 0; i < state.items.length; i++) {
       var it = state.items[i];
       var have = tokens(it.name);
       if (!have.length) continue;
-      if (have.join(' ') === key) return it;
+      var haveKey = have.join(' ');
+      if (haveKey === key || aliases(it.name).indexOf(key) >= 0) return it;
+      if (key.length >= 5 && !/\d/.test(key) && oneLetterApart(key, haveKey)) near.push(it);
       var inside = have.every(function (tk) { return want.indexOf(tk) >= 0; });
       if (!inside) continue;
       if (have.length > bestLen) { best = it; bestLen = have.length; tie = false; }
       else if (have.length === bestLen) tie = true;
     }
-    return tie ? null : best;
+    if (best && !tie) return best;
+    /* a spelling slip of one letter ("אלמניה" for "הלמניה"), only when it points at one item */
+    return near.length === 1 ? near[0] : null;
+  }
+
+  /* ---------- requests as they arrive on WhatsApp ---------- */
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+
+  /* "17.11" has no year: take the year that puts the date closest to today. */
+  function readDate(text, todayIso) {
+    var m = /(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/.exec(str(text));
+    if (!m) return '';
+    var d = Number(m[1]);
+    var mo = Number(m[2]);
+    if (d < 1 || d > 31 || mo < 1 || mo > 12) return '';
+    if (m[3]) return (m[3].length === 2 ? '20' + m[3] : m[3]) + '-' + pad2(mo) + '-' + pad2(d);
+    var t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(todayIso || today());
+    var now = Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3]));
+    var bestYear = Number(t[1]);
+    var bestGap = Infinity;
+    [-1, 0, 1].forEach(function (k) {
+      var y = Number(t[1]) + k;
+      var gap = Math.abs(Date.UTC(y, mo - 1, d) - now);
+      if (gap < bestGap) { bestGap = gap; bestYear = y; }
+    });
+    return bestYear + '-' + pad2(mo) + '-' + pad2(d);
+  }
+
+  /* Each request starts with a "גדוד/צוות:" line. Text without such a line is not a request (returns []). */
+  function parseRequests(text, todayIso) {
+    var out = [];
+    var cur = null;
+    String(text == null ? '' : text).split(/\r?\n/).forEach(function (line) {
+      var t = line.replace(/^\s*\[[^\]]{3,40}\]\s*[^:\n]{1,40}:\s*/, '').replace(/[*_~]/g, '').trim();
+      if (!t) return;
+      var m = /^([^:]{2,25}):\s*(.*)$/.exec(t);
+      var key = m ? m[1] : '';
+      var val = m ? str(m[2]) : '';
+      if (m && /ראשג|ראשצ|ראש\s/.test(key)) { if (cur) cur.leader = val; return; }
+      if (m && /גדוד|צוות/.test(key)) {
+        cur = { who: val, leader: '', day: '', date: '', list: '' };
+        out.push(cur);
+        return;
+      }
+      if (!cur) return;
+      if (m && /תאריך/.test(key)) { cur.date = readDate(val, todayIso); return; }
+      if (m && /יום/.test(key)) { cur.day = val; return; }
+      cur.list += (cur.list ? '\n' : '') + t;
+    });
+    return out.filter(function (r) { return r.who || r.list; });
   }
 
   function readList(state, text) {
@@ -484,7 +617,7 @@
     payDebt: payDebt, openDebtsByGroup: openDebtsByGroup, closedDebts: closedDebts, openDebtCount: openDebtCount,
     openOutings: openOutings, closedOutings: closedOutings, knownGroups: knownGroups,
     outingText: outingText, debtText: debtText,
-    docId: docId, parseList: parseList, matchItem: matchItem, readList: readList,
+    docId: docId, parseRequests: parseRequests, parseList: parseList, matchItem: matchItem, readList: readList,
     load: load, save: save, exportData: exportData, importData: importData
   };
 })(globalThis);

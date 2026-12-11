@@ -304,8 +304,10 @@
       }).join('') + '</div>' : '') +
       '<label class="field"><span>לאיזו פעולה (לא חובה)</span><input type="text" id="t-title" value="' + esc(sheet.title) + '" autocomplete="off"></label>' +
       '<label class="field"><span>תאריך</span><input type="date" id="t-date" value="' + esc(sheet.date) + '"></label>' +
-      '<div class="card"><div class="name">יש קישור לרשימת הציוד של הפעולה?</div>' +
-      '<label class="field"><span>הדבק כאן קישור למסמך גוגל, או את הרשימה עצמה</span>' +
+      (sheet.queue ? '<div class="msg warn">בקשה ' + (sheet.qi + 1) + ' מתוך ' + sheet.queue.length +
+        (sheet.qi + 1 < sheet.queue.length ? ' · <button class="btn small" data-act="queue-skip">דלג לבקשה הבאה</button>' : '') + '</div>' : '') +
+      '<div class="card"><div class="name">קיבלת את רשימת הציוד בהודעה או בקישור?</div>' +
+      '<label class="field"><span>הדבק כאן קישור למסמך גוגל, הודעות בקשה מוואטסאפ, או רשימה</span>' +
       '<textarea id="t-src" class="src" rows="2" dir="auto" autocomplete="off"></textarea></label>' +
       '<div id="imp-msg"></div>' +
       '<button class="btn primary" id="imp-go" data-act="imp-go">מלא ציוד מהרשימה</button></div>' +
@@ -346,7 +348,7 @@
     var id = L.docId(src);
     if (!id) {
       if (/^https?:\/\/\S+$/.test(src)) { impMsg('err', 'זה לא קישור למסמך גוגל. אפשר להדביק את הרשימה עצמה.'); return; }
-      showImport(src, '');
+      readText(src);
       return;
     }
     var mine = sheet;
@@ -354,7 +356,7 @@
     impMsg('warn', 'קורא את המסמך…');
     fetchDoc(id).then(function (doc) {
       if (sheet !== mine) return;
-      showImport(doc.text, doc.title);
+      readText(doc.text);
     }, function () {
       if (sheet !== mine) return;
       if ($('imp-go')) $('imp-go').disabled = false;
@@ -362,13 +364,42 @@
     });
   }
 
+  /* Several WhatsApp requests become a queue of takes, one per group. Anything else is one list. */
+  function readText(text) {
+    var reqs = L.parseRequests(text, L.today());
+    if (!reqs.length) { showImport(text, ''); return; }
+    sheet.queue = reqs;
+    sheet.qi = 0;
+    loadRequest();
+  }
+
+  function loadRequest() {
+    var req = sheet.queue[sheet.qi];
+    sheet.who = req.who + (req.leader ? ' (' + req.leader + ')' : '');
+    sheet.title = req.day ? 'פעולת יום ' + req.day : '';
+    if (req.date) sheet.date = req.date;
+    sheet.qty = {};
+    sheet.q = '';
+    sheet.only = false;
+    sheet.imp = null;
+    showImport(req.list, 'בקשה ' + (sheet.qi + 1) + ' מתוך ' + sheet.queue.length + ' · ' + sheet.who);
+  }
+
+  function nextRequest() {
+    var queue = sheet.queue;
+    var qi = sheet.qi + 1;
+    sheet = { type: 'take', who: '', title: '', date: L.today(), qty: {}, q: '', open: {}, only: false, queue: queue, qi: qi };
+    loadRequest();
+  }
+
   function showImport(text, title) {
     var rows = L.readList(S, text).map(function (r) {
       return { raw: r.raw, name: r.name, qty: r.qty, hasQty: r.hasQty, note: r.note, itemId: r.itemId, add: true };
     });
     if (!rows.length) {
+      if (sheet.queue) renderSheet();
       if ($('imp-go')) $('imp-go').disabled = false;
-      impMsg('err', 'לא מצאתי שורות ציוד ברשימה');
+      impMsg('err', sheet.queue ? 'בבקשה הזו לא מצאתי ציוד' : 'לא מצאתי שורות ציוד ברשימה');
       return;
     }
     sheet.imp = { rows: rows, title: title };
@@ -378,9 +409,9 @@
   function impRow(r, i) {
     var it = r.itemId ? item(r.itemId) : null;
     var sub = '';
-    if (it && it.name !== r.raw) sub = 'במסמך: ' + esc(r.raw);
-    else if (!it && r.raw !== r.name) sub = 'במסמך: ' + esc(r.raw);
-    if (!r.hasQty) sub += (sub ? ' · ' : '') + '<span class="tag amber">בלי כמות במסמך</span>';
+    if (it && it.name !== r.raw) sub = 'נכתב: ' + esc(r.raw);
+    else if (!it && r.raw !== r.name) sub = 'נכתב: ' + esc(r.raw);
+    if (!r.hasQty) sub += (sub ? ' · ' : '') + '<span class="tag amber">בלי כמות</span>';
     if (it && it.counted) sub += (sub ? ' · ' : '') + 'זמין: ' + esc(L.available(S, it.id));
     return '<div class="row' + (it ? ' picked' : '') + '">' +
       (it ? '' : '<input type="checkbox" class="pick" data-change="imp-add" data-id="' + i + '"' + (r.add ? ' checked' : '') + ' aria-label="להוסיף">') +
@@ -398,7 +429,7 @@
     rows.forEach(function (r, i) {
       if (r.itemId) { known += impRow(r, i); nKnown += 1; } else { fresh += impRow(r, i); nFresh += 1; }
     });
-    return head('הרשימה מהמסמך') + '<div class="sheet-body">' +
+    return head('הציוד שזוהה') + '<div class="sheet-body">' +
       (sheet.imp.title ? '<div class="who" dir="auto">' + esc(sheet.imp.title) + '</div>' : '') +
       '<p class="meta">בדוק את הכמויות ותקן מה שצריך. כמות 0 לא תיכנס ללקיחה.</p>' +
       (nKnown ? '<h2>זוהו מהמלאי (' + nKnown + ')</h2>' + known : '') +
@@ -424,7 +455,6 @@
       sheet.qty[id] = r2((sheet.qty[id] || 0) + r.qty);
       n += 1;
     });
-    if (sheet.imp.title && !sheet.title.trim()) sheet.title = sheet.imp.title;
     sheet.imp = null;
     sheet.only = true;
     sheet.q = '';
@@ -516,6 +546,11 @@
       err.innerHTML = '<div class="msg warn">לפי המלאי אין מספיק מ: ' + esc(r.items.join(', ')) + '<br><br>' +
         '<button class="btn" data-act="save-take-force">לקחת בכל זאת</button></div>';
       err.scrollIntoView({ block: 'center' });
+    } else if (sheet.queue && sheet.qi + 1 < sheet.queue.length) {
+      ui.tab = 'out';
+      commit();
+      nextRequest();
+      toast('נשמר. עוברים לבקשה הבאה');
     } else {
       closeSheet();
       ui.tab = 'out';
@@ -668,6 +703,7 @@
     'take-inc': function (el) { var id = el.getAttribute('data-id'); takeSet(id, (sheet.qty[id] || 0) + 1); },
     'take-dec': function (el) { var id = el.getAttribute('data-id'); takeSet(id, Math.max(0, (sheet.qty[id] || 0) - 1)); },
     'imp-go': startImport,
+    'queue-skip': function () { if (sheet.queue && sheet.qi + 1 < sheet.queue.length) nextRequest(); },
     'imp-inc': function (el) { impStep(el, 1); },
     'imp-dec': function (el) { impStep(el, -1); },
     'imp-all': function () { impCheckAll(true); },
