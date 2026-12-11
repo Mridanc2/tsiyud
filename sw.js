@@ -1,5 +1,5 @@
 /* Keeps the app working with no signal: fresh copy when online, saved copy when not. */
-var CACHE = 'tsiyud-5';
+var CACHE = 'tsiyud-6';
 var FILES = ['./', 'index.html', 'style.css', 'seed.js', 'logic.js', 'app.js', 'manifest.json', 'icon.svg'];
 var WAIT_MS = 3000;
 

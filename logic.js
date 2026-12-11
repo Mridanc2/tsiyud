@@ -133,6 +133,8 @@
 
     var outing = {
       id: uid(), who: who, title: str(data.title), date: str(data.date) || today(), note: str(data.note),
+      /* 'small' = the weekly activities, 'big' = the monthly trips and events */
+      kind: data.kind === 'big' ? 'big' : 'small',
       closed: lines.every(function (l) { return l.consumable; }), lines: lines
     };
     state.outings.push(outing);
@@ -429,20 +431,13 @@
     return out.filter(Boolean);
   }
 
+  /* Same length, exactly one letter different. A missing or extra letter is not accepted:
+     "ברזנטים" (tarps) must not become "בזנטים" (pegs). */
   function oneLetterApart(a, b) {
-    if (Math.abs(a.length - b.length) > 1) return false;
-    var i = 0;
-    var j = 0;
+    if (a.length !== b.length) return false;
     var diff = 0;
-    while (i < a.length && j < b.length) {
-      if (a.charAt(i) === b.charAt(j)) { i += 1; j += 1; continue; }
-      diff += 1;
-      if (diff > 1) return false;
-      if (a.length > b.length) i += 1;
-      else if (b.length > a.length) j += 1;
-      else { i += 1; j += 1; }
-    }
-    return true;
+    for (var i = 0; i < a.length; i++) if (a.charAt(i) !== b.charAt(i)) diff += 1;
+    return diff === 1;
   }
 
   function matchItem(state, name) {
@@ -553,6 +548,7 @@
     var outings = s.outings.filter(isObj).map(function (o) {
       return {
         id: str(o.id) || uid(), who: str(o.who) || '—', title: str(o.title), date: str(o.date), note: str(o.note),
+        kind: o.kind === 'big' ? 'big' : 'small',
         closed: !!o.closed,
         lines: (Array.isArray(o.lines) ? o.lines : []).filter(isObj).map(function (l) {
           var q = parseQty(l.qty);

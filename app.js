@@ -144,7 +144,7 @@
     var debts = S.debts.filter(function (d) { return d.outingId === o.id; });
     var h = '<div class="card"><div class="card-head"><span class="who" dir="auto">' + esc(o.who) + '</span>' +
       '<span class="meta">' + esc(L.fmtDate(o.date)) + '</span></div>';
-    if (o.title) h += '<div class="meta" dir="auto">' + esc(o.title) + '</div>';
+    h += '<div class="meta" dir="auto">' + (o.kind === 'big' ? '<span class="tag green">פעולה גדולה</span> ' : '') + esc(o.title) + '</div>';
     h += '<ul>';
     o.lines.forEach(function (l) {
       h += '<li><span dir="auto">' + esc(l.name) + '</span> × ' + esc(l.qty) + ' ' + esc(l.unit) +
@@ -162,8 +162,11 @@
     var open = L.openOutings(S);
     var closed = L.closedOutings(S);
     var h = '<button class="btn primary big" data-act="take">+ לקיחת ציוד</button>';
-    h += '<h2>בחוץ עכשיו' + (open.length ? ' (' + open.length + ')' : '') + '</h2>';
-    h += open.length ? open.map(outingCard).join('') : '<div class="empty">אין ציוד בחוץ</div>';
+    var small = open.filter(function (o) { return o.kind !== 'big'; });
+    var big = open.filter(function (o) { return o.kind === 'big'; });
+    if (!open.length) h += '<div class="empty">אין ציוד בחוץ</div>';
+    if (small.length) h += '<h2>פעולות שבועיות, בחוץ (' + small.length + ')</h2>' + small.map(outingCard).join('');
+    if (big.length) h += '<h2>פעולות גדולות, בחוץ (' + big.length + ')</h2>' + big.map(outingCard).join('');
     if (closed.length) {
       h += '<button class="btn link" data-act="toggle-hist">' + (ui.hist ? 'הסתר היסטוריה' : 'היסטוריה (' + closed.length + ')') + '</button>';
       if (ui.hist) h += closed.map(closedCard).join('');
@@ -298,6 +301,9 @@
   function sheetTake() {
     var groups = L.knownGroups(S).slice(0, 8);
     return head('לקיחת ציוד') + '<div class="sheet-body">' +
+      '<div class="chips" id="t-kind">' +
+      '<button class="chip' + (sheet.kind !== 'big' ? ' on' : '') + '" data-act="take-kind" data-v="small">פעולה שבועית</button>' +
+      '<button class="chip' + (sheet.kind === 'big' ? ' on' : '') + '" data-act="take-kind" data-v="big">פעולה גדולה (טיול, אירוע)</button></div>' +
       '<label class="field"><span>מי לוקח</span><input type="text" id="t-who" placeholder="למשל: שכבת ז\'" value="' + esc(sheet.who) + '" autocomplete="off"></label>' +
       (groups.length ? '<div class="chips">' + groups.map(function (gname) {
         return '<button class="chip" data-act="pick-who" data-v="' + esc(gname) + '" dir="auto">' + esc(gname) + '</button>';
@@ -356,7 +362,7 @@
     impMsg('warn', 'קורא את המסמך…');
     fetchDoc(id).then(function (doc) {
       if (sheet !== mine) return;
-      readText(doc.text);
+      readText(doc.text, true);
     }, function () {
       if (sheet !== mine) return;
       if ($('imp-go')) $('imp-go').disabled = false;
@@ -365,9 +371,14 @@
   }
 
   /* Several WhatsApp requests become a queue of takes, one per group. Anything else is one list. */
-  function readText(text) {
+  function readText(text, fromDoc) {
     var reqs = L.parseRequests(text, L.today());
-    if (!reqs.length) { showImport(text, ''); return; }
+    if (!reqs.length) {
+      if (fromDoc) sheet.kind = 'big';
+      showImport(text, '');
+      return;
+    }
+    sheet.kind = 'small';
     sheet.queue = reqs;
     sheet.qi = 0;
     loadRequest();
@@ -388,7 +399,7 @@
   function nextRequest() {
     var queue = sheet.queue;
     var qi = sheet.qi + 1;
-    sheet = { type: 'take', who: '', title: '', date: L.today(), qty: {}, q: '', open: {}, only: false, queue: queue, qi: qi };
+    sheet = { type: 'take', kind: 'small', who: '', title: '', date: L.today(), qty: {}, q: '', open: {}, only: false, queue: queue, qi: qi };
     loadRequest();
   }
 
@@ -533,7 +544,7 @@
     sheet.date = $('t-date').value;
     var lines = [];
     S.items.forEach(function (it) { if (sheet.qty[it.id] > 0) lines.push({ itemId: it.id, qty: sheet.qty[it.id] }); });
-    var r = L.createOuting(S, { who: sheet.who, title: sheet.title, date: sheet.date, lines: lines, force: force });
+    var r = L.createOuting(S, { who: sheet.who, title: sheet.title, date: sheet.date, kind: sheet.kind, lines: lines, force: force });
     var err = $('t-err');
     if (r.error === 'who') {
       err.innerHTML = '<div class="msg err">צריך לכתוב מי לוקח</div>';
@@ -696,7 +707,12 @@
     'toggle-hist': function () { ui.hist = !ui.hist; render(); },
     'toggle-debt-hist': function () { ui.debtHist = !ui.debtHist; render(); },
 
-    'take': function () { openSheet({ type: 'take', who: '', title: '', date: L.today(), qty: {}, q: '', open: {}, only: false }); },
+    'take': function () { openSheet({ type: 'take', kind: 'small', who: '', title: '', date: L.today(), qty: {}, q: '', open: {}, only: false }); },
+    'take-kind': function (el) {
+      sheet.kind = el.getAttribute('data-v') === 'big' ? 'big' : 'small';
+      var chips = document.querySelectorAll('#t-kind .chip');
+      for (var i = 0; i < chips.length; i++) chips[i].classList.toggle('on', chips[i].getAttribute('data-v') === sheet.kind);
+    },
     'pick-who': function (el) { $('t-who').value = el.getAttribute('data-v'); },
     'take-cat': function (el) { var c = el.getAttribute('data-v'); sheet.open[c] = !sheet.open[c]; renderTakeList(); },
     'take-only': function () { sheet.only = !sheet.only; renderTakeList(); },

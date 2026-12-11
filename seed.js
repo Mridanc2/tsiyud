@@ -6,10 +6,10 @@
 
   var data = [
     ['חבלים', [
-      ['חבל סיזל', M, null, true],
-      ['חבל 4', M, null, true],
+      ['חבל סיזל', U, null, false],
+      ['חבל 4', U, null, false],
       ['חבל 8 (יתר)', U, null, false],
-      ['חבל 2', M, null, true]
+      ['חבל 2', U, null, false]
     ]],
     ['עוגנים', [
       ['בזנטים', U, 162, false],
